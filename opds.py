@@ -4,6 +4,7 @@ import xml.etree.ElementTree as ET
 import json
 from urllib.parse import urljoin, quote, urldefrag
 from html import escape
+from html.parser import HTMLParser
 import uritemplate
 
 
@@ -16,11 +17,15 @@ class Link:
     """
     url : str
     mime : str
+    title : str | None
+    properties : dict
 
 
-    def __init__(self, url : str, mime : str | None = None):
+    def __init__(self, url : str, mime : str | None = None, title : str | None = None, properties : dict | None = None):
         self.url = url
         self.mime = mime
+        self.title = title
+        self.properties = properties or {}
 
 
 class Entry:
@@ -183,6 +188,11 @@ class Reader:
     version : str
     search : Search | None
     page : int
+    url : str | None
+    facets : list[dict]
+    description : str
+    number_of_items : int | None
+    items_per_page : int | None
 
 
     def __init__(self, title : str, version : str):
@@ -192,6 +202,43 @@ class Reader:
         self.version = version
         self.search = None
         self.page = 1
+        self.url = None
+        self.facets = []
+        self.description = ""
+        self.number_of_items = None
+        self.items_per_page = None
+
+
+class _DescriptionParser(HTMLParser):
+    """Keeps basic description formatting while discarding unsafe markup."""
+
+    _allowed = {"p", "br", "em", "strong", "b", "i", "u", "blockquote", "ul", "ol", "li"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.output = ""
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self._allowed:
+            self.output += "<br>" if tag == "br" else f"<{tag}>"
+
+    def handle_startendtag(self, tag, attrs):
+        if tag == "br":
+            self.output += "<br>"
+
+    def handle_endtag(self, tag):
+        if tag in self._allowed and tag != "br":
+            self.output += f"</{tag}>"
+
+    def handle_data(self, data):
+        self.output += escape(data)
+
+
+def _sanitize_description(content : str | None) -> str:
+    parser = _DescriptionParser()
+    parser.feed(content or "")
+    parser.close()
+    return parser.output
 
 
 def _get_content(content : ET.Element[str] | None) -> str:
@@ -295,6 +342,38 @@ def _has_rel(link : dict[str], rel : str) -> bool:
     return link_rel == rel
 
 
+def _link_rels(link : dict) -> list[str]:
+    rel = link.get("rel", [])
+    return rel if isinstance(rel, list) else [rel]
+
+
+def _add_json_links(links : dict[str, list[Link]], raw_links : list[dict], base_url : str):
+    """Adds JSON Link Objects while supporting string and array relations."""
+    for link in raw_links:
+        href = link.get("href")
+        if not href:
+            continue
+        stored = Link(urljoin(base_url, href), link.get("type"), link.get("title"), link.get("properties"))
+        for rel in _link_rels(link):
+            if rel:
+                links.setdefault(rel, []).append(stored)
+
+
+def _parse_facets(raw_facets : list[dict], base_url : str) -> list[dict]:
+    facets = []
+    for facet in raw_facets:
+        title = facet.get("metadata", {}).get("title")
+        if not title:
+            continue
+        links = []
+        for link in facet.get("links", []):
+            href = link.get("href")
+            if href:
+                links.append(Link(urljoin(base_url, href), link.get("type"), link.get("title", href), link.get("properties")))
+        facets.append({"title": title, "links": links})
+    return facets
+
+
 def from_json(json_str : str, base_url : str, page : int, current_url : str | None = None) -> Reader:
     """Deserializes a JSON (v2) OPDS feed.
 
@@ -309,18 +388,17 @@ def from_json(json_str : str, base_url : str, page : int, current_url : str | No
     """
     obj = json.loads(json_str)
     reader : Reader = Reader(obj["metadata"]["title"], "2")
-    reader.page = int(obj["metadata"].get("currentPage", max([page, 1])))
+    reader.url = current_url
+    metadata = obj["metadata"]
+    reader.description = metadata.get("description", "")
+    reader.number_of_items = metadata.get("numberOfItems")
+    reader.items_per_page = metadata.get("itemsPerPage")
+    reader.page = int(metadata.get("currentPage", max([page, 1])))
+    _add_json_links(reader.links, obj.get("links", []), base_url)
     for link in obj.get("links", []):
-        rel = link.get("rel")
-        href = link.get("href")
-        if rel and href:
-            rels = rel if isinstance(rel, list) else [rel]
-            for link_rel in rels:
-                if link_rel not in reader.links:
-                    reader.links[link_rel] = []
-                reader.links[link_rel] += [Link(href, link.get("type", None))]
-            if _has_rel(link, "search") and link.get("type", "") == "application/opds+json":
-                reader.search = search_from_json(link, base_url)
+        if _has_rel(link, "search") and link.get("type", "") == "application/opds+json":
+            reader.search = search_from_json(link, base_url)
+    reader.facets = _parse_facets(obj.get("facets", []), base_url)
     if "navigation" in obj:
         r : Reader = Reader("Navigation", "2")
         for nav in obj.get("navigation", []):
@@ -339,7 +417,13 @@ def from_json(json_str : str, base_url : str, page : int, current_url : str | No
             reader.entries["Navigation"] = r
     for group in obj.get("groups", []):
         r : Reader = Reader(group["metadata"]["title"], "2")
-        r.page = int(group["metadata"].get("currentPage", "1"))
+        r.url = current_url
+        group_metadata = group["metadata"]
+        r.description = group_metadata.get("description", "")
+        r.number_of_items = group_metadata.get("numberOfItems")
+        r.items_per_page = group_metadata.get("itemsPerPage")
+        r.page = int(group_metadata.get("currentPage", "1"))
+        _add_json_links(r.links, group.get("links", []), base_url)
         for nav in group.get("navigation", []):
             if _is_current_navigation(nav, base_url, current_url):
                 continue
@@ -357,7 +441,7 @@ def from_json(json_str : str, base_url : str, page : int, current_url : str | No
             e = Entry(
                 pub["links"][0]["href"],
                 md["title"],
-                escape(md.get("description", "")).replace("\n", "<br>\n")
+                _sanitize_description(md.get("description", "")).replace("\n", "<br>\n")
             )
             _set_series(e, md)
             if "author" in md:
@@ -369,13 +453,7 @@ def from_json(json_str : str, base_url : str, page : int, current_url : str | No
                         e.authors.append(contributor)
                     elif isinstance(contributor, map) and "aut" in contributor.get("role", []):
                         e.authors.append(contributor["name"])
-            for link in pub.get("links", []):
-                rel = link.get("rel")
-                href = link.get("href")
-                if rel and href:
-                    if rel not in e.links:
-                        e.links[rel] = []
-                    e.links[rel] = [Link(urljoin(base_url, href), link.get("type", None))]
+            _add_json_links(e.links, pub.get("links", []), base_url)
             for image in pub.get("images", []):
                 href = image.get("href")
                 if href:
@@ -391,7 +469,7 @@ def from_json(json_str : str, base_url : str, page : int, current_url : str | No
             e = Entry(
                 pub["links"][0]["href"],
                 md["title"],
-                escape(md.get("description", "")).replace("\n", "<br>\n")
+                _sanitize_description(md.get("description", "")).replace("\n", "<br>\n")
             )
             _set_series(e, md)
             if "author" in md:
@@ -403,13 +481,7 @@ def from_json(json_str : str, base_url : str, page : int, current_url : str | No
                         e.authors.append(contributor)
                     elif isinstance(contributor, map) and "aut" in contributor.get("role", []):
                         e.authors.append(contributor["name"])
-            for link in pub.get("links", []):
-                rel = link.get("rel")
-                href = link.get("href")
-                if rel and href:
-                    if rel not in e.links:
-                        e.links[rel] = []
-                    e.links[rel] += [Link(urljoin(base_url, href), link.get("type", None))]
+            _add_json_links(e.links, pub.get("links", []), base_url)
             for image in pub.get("images", []):
                 href = image.get("href")
                 if href:

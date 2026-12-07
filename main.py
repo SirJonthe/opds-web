@@ -40,7 +40,7 @@ def browse():
     view = request.args.get("view", "list")
     if view not in ["list", "grid"]:
         view = "list"
-    return ui.UI.browse(reader.title, reader.search, reader.entries, reader.links, url, reader.page, "browse", "view", "search", view)
+    return ui.UI.browse(reader.title, reader.search, reader.entries, reader.links, url, reader.page, "browse", "view", "search", view, reader.facets)
 
 
 @server.client.route("/view")
