@@ -10,7 +10,7 @@ OPDS (Open Publication Distribution System) is an open standard which allows cli
 
 `opds-web` is a deliberately minimal web client written in Python designed to connect to OPDS servers in order to download electronic publications. Most of the heavy-lifting happens server-side while the rendering is client-side. It does not offer any styling in order to maintain the absolute maximum level of compatibility with older devices and browsers. That means no CSS, and no Javascript!
 
-`opds-web` does not include an e-reader, but helps you download content locally. The actual reading itself is meant to be done offline using the reader software native to your device.
+`opds-web` does not include an e-reader, but helps you download content locally, converted to a format supported by your device's e-reader software, for you to do offline reading.
 
 ## Features
 
