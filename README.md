@@ -10,7 +10,7 @@ OPDS (Open Publication Distribution System) is an open standard which allows cli
 
 `opds-web` is a deliberately minimal web client written in Python designed to connect to OPDS servers in order to download electronic publications. Most of the heavy-lifting happens server-side while the rendering is client-side. It does not offer any styling in order to maintain the absolute maximum level of compatibility with older devices and browsers. That means no CSS, and no Javascript!
 
-`opds-web` helps you download content locally. The actual reading itself is meant to be done offline using the native reader software.
+`opds-web` does not include an e-reader, but helps you download content locally. The actual reading itself is meant to be done offline using the reader software native to your device.
 
 ## Features
 
@@ -34,7 +34,7 @@ python3 -m pip install -r requirements.txt
 
 Finally, you can boot the software using:
 ```bash
-python3 main.py --host=0.0.0.0 --port=8080
+python3 serve.py --host=0.0.0.0 --port=8080
 ```
 
 For a virtual environment you can use the helper scripts to help you create a Python virutal environment with required packages on a first run as well as launch the application from that virtual environment on all runs. On Linux run the script:
@@ -43,14 +43,9 @@ For a virtual environment you can use the helper scripts to help you create a Py
 ```
 On Windows run the script:
 ```powershell
-.\run_windows.sh --host=0.0.0.0 --port=8080
+.\run_win.sh --host=0.0.0.0 --port=8080
 ```
 
 Once deployed and running, you can boot your browser-enabled client device and browse to the URL given by the specified host and port. The first page allows you to add OPDS servers or browse already added OPDS servers. Clicking a server will prompt you for credentials for accessing the server when applicable. Once you have access you will be able to browse the digital OPDS catalog.
 
 The page displaying individual titles for download also supports converting the currently offered format to a list of other formats if `calibre` (or more specifically `ebook-convert`) is installed. This may be necessary for old e-ink devices which may limit the formats that can be downloaded if the OPDS catalogs browsed are not already offering one of those formats.
-
-# Future
-
-- [ ] FIX: There may be multiple acquisition links with the same MIME type, but only the last will appear in the native download list.
-- [ ] FEAT: Implement proper production WSGI server

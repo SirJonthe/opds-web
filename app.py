@@ -10,11 +10,18 @@ from urllib.parse import urlparse, urldefrag
 import secrets
 from cryptography.fernet import Fernet
 import shutil
+import sqlite3
+import os
 
 
-SERVER_FILE = "conf/servers.txt"
-SECRET_FILE = "conf/secret.key"
-CRYPT_FILE = "conf/crypt.key"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+SERVER_FILE = os.path.join(BASE_DIR, "conf", "servers.txt")
+SERVER_DB_FILE = os.path.join(BASE_DIR, "conf", "servers.db")
+SECRET_FILE = os.path.join(BASE_DIR, "conf", "secret.key")
+CRYPT_FILE = os.path.join(BASE_DIR, "conf", "crypt.key")
+HTTP_TIMEOUT = (10, 60)
+CONVERSION_TIMEOUT = 300
+MAX_CONVERSION_INPUT_BYTES = 512 * 1024 * 1024
 
 
 class App:
@@ -28,7 +35,6 @@ class App:
     """
 
     client: Flask
-    servers: dict[str, str]
     cipher : Fernet
     calibre : str | None
 
@@ -49,36 +55,60 @@ class App:
 
 
     @staticmethod
-    def _load_servers() -> dict[str, str]:
-        """Loads the list of servers as stored in the main server file.
-        
-        Returns:
-            A dictionary of server URL:s stored by server ID as key. Silently returns an empty dictionary if the file could not be loaded.
-        """
-        srv = {}
+    def _load_servers_file() -> dict[str, str]:
+        """Loads legacy server entries for one-time SQLite migration."""
+        servers = {}
         try:
             with open(SERVER_FILE, "r", encoding="utf-8") as f:
                 for line in f:
                     line = line.strip().lower()
                     if not line or line.startswith("#"):
                         continue
-                    srv[App._server_id(line)] = line
+                    servers[App._server_id(line)] = line
         except FileNotFoundError:
             pass
-        return srv
+        return servers
 
 
     @staticmethod
-    def _save_servers(servers : dict[str, str]):
-        """Saves a server dictionary to the main server file by overwriting it.
+    def _initialize_server_database():
+        """Creates the server database and migrates the legacy server file."""
+        os.makedirs(os.path.dirname(SERVER_DB_FILE), exist_ok=True)
+        with sqlite3.connect(SERVER_DB_FILE, timeout=30) as connection:
+            connection.execute("PRAGMA busy_timeout = 30000")
+            connection.execute("PRAGMA journal_mode = WAL")
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS servers ("
+                "id TEXT PRIMARY KEY, "
+                "url TEXT NOT NULL UNIQUE"
+                ")"
+            )
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS settings ("
+                "key TEXT PRIMARY KEY, "
+                "value TEXT NOT NULL"
+                ")"
+            )
+            migrated = connection.execute(
+                "SELECT 1 FROM settings WHERE key = 'servers_file_migrated'"
+            ).fetchone()
+            if migrated is None:
+                for server_id, url in App._load_servers_file().items():
+                    connection.execute(
+                        "INSERT OR IGNORE INTO servers (id, url) VALUES (?, ?)",
+                        (server_id, url)
+                    )
+                connection.execute(
+                    "INSERT INTO settings (key, value) VALUES ('servers_file_migrated', '1')"
+                )
 
-        Args:
-            servers: A dictionary of server URL:s stored by server ID as key.
-        """
-        with open(SERVER_FILE, "w") as f:
-            f.write("#[protocol]://[hostname]:[port]/[opds_url]\n")
-            for _, url in servers.items():
-                f.write(f'{url}\n')
+
+    def get_servers(self) -> dict[str, str]:
+        """Returns the current server list from SQLite."""
+        with sqlite3.connect(SERVER_DB_FILE, timeout=30) as connection:
+            connection.execute("PRAGMA busy_timeout = 30000")
+            rows = connection.execute("SELECT id, url FROM servers ORDER BY rowid").fetchall()
+        return {server_id: url for server_id, url in rows}
 
 
     @staticmethod
@@ -91,16 +121,18 @@ class App:
         key : str
         try:
             with open(SECRET_FILE, "r", encoding="utf-8") as f:
-                for line in f:
-                    key = line.strip()
-                    break
+                key = f.readline().strip()
+            if not key:
+                raise ValueError(f"Secret key file is empty: {SECRET_FILE}")
         except FileNotFoundError:
             key = secrets.token_hex(32)
             try:
-                with open(SECRET_FILE, "w") as f:
-                    f.write(key)
-            except:
-                pass
+                fd = os.open(SECRET_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(key + "\n")
+            except FileExistsError:
+                with open(SECRET_FILE, "r", encoding="utf-8") as f:
+                    key = f.readline().strip()
         return key
 
 
@@ -111,19 +143,21 @@ class App:
         Returns:
             The cipher.
         """
-        key : str
+        key : bytes
         try:
             with open(CRYPT_FILE, "rb") as f:
-                for line in f:
-                    key = line.strip()
-                    break
+                key = f.readline().strip()
+            if not key:
+                raise ValueError(f"Cryptographic key file is empty: {CRYPT_FILE}")
         except FileNotFoundError:
             key = Fernet.generate_key()
             try:
-                with open(CRYPT_FILE, "wb") as f:
-                    f.write(key)
-            except:
-                pass
+                fd = os.open(CRYPT_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(key + b"\n")
+            except FileExistsError:
+                with open(CRYPT_FILE, "rb") as f:
+                    key = f.readline().strip()
         return Fernet(key)
 
 
@@ -133,8 +167,14 @@ class App:
         Args:
             url: The server URL to store.
         """
-        self.servers[App._server_id(url)] = url.strip().lower()
-        App._save_servers(self.servers)
+        url = url.strip().lower()
+        with sqlite3.connect(SERVER_DB_FILE, timeout=30) as connection:
+            connection.execute("PRAGMA busy_timeout = 30000")
+            connection.execute(
+                "INSERT INTO servers (id, url) VALUES (?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET url = excluded.url",
+                (App._server_id(url), url)
+            )
 
 
     def remove_server(self, server_id : str):
@@ -143,14 +183,16 @@ class App:
         Args:
             server_id: The server ID key corresponding to the server URL to remove.
         """
-        del self.servers[server_id]
-        App._save_servers(self.servers)
+        with sqlite3.connect(SERVER_DB_FILE, timeout=30) as connection:
+            connection.execute("PRAGMA busy_timeout = 30000")
+            connection.execute("DELETE FROM servers WHERE id = ?", (server_id,))
 
 
     def __init__(self):
+        os.makedirs(os.path.dirname(SECRET_FILE), exist_ok=True)
         self.client = Flask(__name__)
         self.client.secret_key = App._gen_secret()
-        self.servers = App._load_servers()
+        App._initialize_server_database()
         self.cipher = App._gen_cipher()
         self.refresh_convert_tools()
 
@@ -272,7 +314,8 @@ class App:
         username, password = credentials
         r = requests.get(
             path,
-            auth=(username, password)
+            auth=(username, password),
+            timeout=HTTP_TIMEOUT
         )
         if r.status_code == 401:
             self.clear_credentials(path)
@@ -291,7 +334,8 @@ class App:
                 if urldefrag(start_url)[0] != urldefrag(path)[0]:
                     start = requests.get(
                         start_url,
-                        auth=(username, password)
+                        auth=(username, password),
+                        timeout=HTTP_TIMEOUT
                     )
                     if start.status_code == 401:
                         self.clear_credentials(start_url)
@@ -304,7 +348,8 @@ class App:
             if search_url is not None:
                 s = requests.get(
                     search_url,
-                    auth=(username, password)
+                    auth=(username, password),
+                    timeout=HTTP_TIMEOUT
                 )
                 if s.status_code == 401:
                     self.clear_credentials(search_url)

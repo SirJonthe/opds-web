@@ -16,6 +16,37 @@ import opds
 server = app.App()
 
 
+class ConversionInputTooLarge(Exception):
+    """Raised when a conversion source exceeds the configured size limit."""
+
+
+def _cleanup_file(path : str | None):
+    if path is not None:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+
+
+def _download_conversion_input(url : str, auth : tuple[str, str], output_file):
+    """Streams a conversion source to disk with a size limit."""
+    with requests.get(url, auth=auth, stream=True, timeout=app.HTTP_TIMEOUT) as response:
+        response.raise_for_status()
+        content_length = response.headers.get("Content-Length")
+        if content_length is not None:
+            try:
+                if int(content_length) > app.MAX_CONVERSION_INPUT_BYTES:
+                    raise ConversionInputTooLarge()
+            except ValueError:
+                pass
+        total = 0
+        for chunk in response.iter_content(chunk_size=8192):
+            total += len(chunk)
+            if total > app.MAX_CONVERSION_INPUT_BYTES:
+                raise ConversionInputTooLarge()
+            output_file.write(chunk)
+
+
 def _download_extension(extension : str) -> str:
     """Returns the filename extension a downloaded file should use."""
     extension = extension.lower().lstrip(".")
@@ -31,7 +62,7 @@ def index():
     Returns:
         A string containing HTML.
     """
-    return ui.UI.servers(server.servers, "browse", "add_server", "remove_server")
+    return ui.UI.servers(server.get_servers(), "browse", "add_server", "remove_server")
 
 
 @server.client.route("/browse")
@@ -93,7 +124,8 @@ def download():
         r = requests.get(
             url,
             auth=(username, password),
-            stream=True
+            stream=True,
+            timeout=app.HTTP_TIMEOUT
         )
         r.raise_for_status()
         return Response(
@@ -128,29 +160,21 @@ def download():
 
         username, password = credentials
 
-        # Download original file
-        with tempfile.NamedTemporaryFile(
-            suffix=f".{native_format}",
-            delete=False
-        ) as input_file:
-            input_path = input_file.name
+        input_path : str | None = None
+        output_path : str | None = None
+        try:
+            # Download original file
+            with tempfile.NamedTemporaryFile(
+                suffix=f".{native_format}",
+                delete=False
+            ) as input_file:
+                input_path = input_file.name
+                _download_conversion_input(url, (username, password), input_file)
 
-            r = requests.get(
-                url,
-                auth=(username, password),
-                stream=True
-            )
-            r.raise_for_status()
+            if server.calibre is None:
+                _cleanup_file(input_path)
+                return Response("Conversion unavailable", status=503)
 
-            for chunk in r.iter_content(chunk_size=8192):
-                input_file.write(chunk)
-
-        if server.calibre is None:
-            return Response(
-                "Conversion unavailable",
-                status=503
-            )
-        else:
             output_file = tempfile.NamedTemporaryFile(
                 suffix=f".{output_format}",
                 delete=False
@@ -159,13 +183,22 @@ def download():
             output_file.close()
 
             subprocess.run(
-                [
-                    server.calibre,
-                    input_path,
-                    output_path
-                ],
-                check=True
+                [server.calibre, input_path, output_path],
+                check=True,
+                timeout=app.CONVERSION_TIMEOUT
             )
+        except ConversionInputTooLarge:
+            _cleanup_file(input_path)
+            _cleanup_file(output_path)
+            return Response("Conversion source is too large", status=413)
+        except requests.RequestException:
+            _cleanup_file(input_path)
+            _cleanup_file(output_path)
+            return Response("Unable to download conversion source", status=502)
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError):
+            _cleanup_file(input_path)
+            _cleanup_file(output_path)
+            return Response("Conversion failed", status=502)
 
         @after_this_request
         def cleanup(response):
@@ -204,7 +237,8 @@ def thumbnail():
     r = requests.get(
         url,
         auth=(username, password),
-        stream=True
+        stream=True,
+        timeout=app.HTTP_TIMEOUT
     )
     r.raise_for_status()
     return Response(
@@ -221,7 +255,7 @@ def add_server():
         A string containing HTML.
     """
     server.add_server(request.form["url"])
-    return ui.UI.servers(server.servers, "browse", "add_server", "remove_server")
+    return ui.UI.servers(server.get_servers(), "browse", "add_server", "remove_server")
 
 
 @server.client.route("/remove_server", methods=["POST"])
@@ -232,7 +266,7 @@ def remove_server():
         A string containing HTML.
     """
     server.remove_server(request.form["server"])
-    return ui.UI.servers(server.servers, "browse", "add_server", "remove_servers")
+    return ui.UI.servers(server.get_servers(), "browse", "add_server", "remove_server")
 
 
 @server.client.route("/store_auth", methods=["POST"])
@@ -265,17 +299,23 @@ def search():
     return redirect(f'/browse?{urlencode({"url":search.url(query), "view":view})}')
 
 
-argparser = argparse.ArgumentParser()
-argparser.add_argument(
-    "--host",
-    default="0.0.0.0",
-    help="Address to bind to"
-)
-argparser.add_argument(
-    "--port",
-    type=int,
-    default=8080,
-    help="Port to listen on"
-)
-args = argparser.parse_args()
-server.client.run(host=args.host, port=args.port)
+def run_development_server():
+    """Runs Flask's development server for local development only."""
+    argparser = argparse.ArgumentParser()
+    argparser.add_argument(
+        "--host",
+        default="0.0.0.0",
+        help="Address to bind to"
+    )
+    argparser.add_argument(
+        "--port",
+        type=int,
+        default=8080,
+        help="Port to listen on"
+    )
+    args = argparser.parse_args()
+    server.client.run(host=args.host, port=args.port)
+
+
+if __name__ == "__main__":
+    run_development_server()

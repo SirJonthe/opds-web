@@ -3,4 +3,4 @@ if (-not (Test-Path ".venv")) {
 	.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 }
 
-& .\.venv\Scripts\python.exe main.py @args
+& .\.venv\Scripts\python.exe serve.py @args

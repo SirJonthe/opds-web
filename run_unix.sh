@@ -6,4 +6,4 @@ if [ ! -d ".venv" ]; then
 	.venv/bin/python -m pip install -r requirements.txt
 fi
 
-exec .venv/bin/python main.py "$@"
+exec .venv/bin/python serve.py "$@"
