@@ -37,7 +37,10 @@ def browse():
     reader = server.get_feed_reader(url, ui.UI.login(url, request.url, "store_auth"), int(request.args.get("page", "1")))
     if isinstance(reader, Response):
         return reader
-    return ui.UI.browse(reader.title, reader.search, reader.entries, reader.links, url, reader.page, "browse", "view", "search")
+    view = request.args.get("view", "list")
+    if view not in ["list", "grid"]:
+        view = "list"
+    return ui.UI.browse(reader.title, reader.search, reader.entries, reader.links, url, reader.page, "browse", "view", "search", view)
 
 
 @server.client.route("/view")
@@ -248,7 +251,8 @@ def search():
     url : str = request.form["url"]
     template_type : str = request.form["template_type"]
     search : opds.Search = opds.Search(url, template_type, "")
-    return redirect(f'/browse?{urlencode({"url":search.url(query)})}')
+    view = request.form.get("view", "list")
+    return redirect(f'/browse?{urlencode({"url":search.url(query), "view":view})}')
 
 
 argparser = argparse.ArgumentParser()

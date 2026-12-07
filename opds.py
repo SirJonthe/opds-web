@@ -37,6 +37,8 @@ class Entry:
     title : str
     description : str
     authors : list[str]
+    series : str | None
+    series_number : str | None
     links : dict[str, list[Link]]
 
 
@@ -45,6 +47,8 @@ class Entry:
         self.title = title
         self.description = description
         self.authors = []
+        self.series = None
+        self.series_number = None
         self.links = {}
 
 
@@ -96,8 +100,21 @@ class Entry:
         Returns:
             The subsection URL or None if not present.
         """
-        return self._link("subsection")[0]
+        subsection = self._link("subsection")
+        return subsection[0] if subsection else None
 
+
+def _set_series(entry : Entry, metadata : dict):
+    """Stores the first OPDS 2 series membership on an entry, if present."""
+    belongs_to = metadata.get("belongsTo", {})
+    series = belongs_to.get("series") if isinstance(belongs_to, dict) else None
+    if isinstance(series, list):
+        series = series[0] if len(series) > 0 else None
+    if isinstance(series, dict):
+        entry.series = series.get("name")
+        position = series.get("position")
+        if position is not None:
+            entry.series_number = str(position).rstrip("0").rstrip(".") if isinstance(position, float) else str(position)
 
 class SearchTemplateType:
     OPENSEARCH = "opensearch"
@@ -211,6 +228,8 @@ def from_xml(xml_str : str, base_url : str, page : int) -> Reader:
         )
         for link in entry.findall("atom:link", NS):
             rel : str = link.attrib.get("rel")
+            if rel == "http://opds-spec.org/thumbnail":
+                rel = "http://opds-spec.org/image/thumbnail"
             href : str = link.attrib.get("href")
             if rel not in e.links:
                 e.links[rel] = []
@@ -340,6 +359,7 @@ def from_json(json_str : str, base_url : str, page : int, current_url : str | No
                 md["title"],
                 escape(md.get("description", "")).replace("\n", "<br>\n")
             )
+            _set_series(e, md)
             if "author" in md:
                 for author in md["author"]:
                     e.authors.append(author["name"])
@@ -357,8 +377,9 @@ def from_json(json_str : str, base_url : str, page : int, current_url : str | No
                         e.links[rel] = []
                     e.links[rel] = [Link(urljoin(base_url, href), link.get("type", None))]
             for image in pub.get("images", []):
-                if "thumbnail" in image["href"]:
-                    e.links["http://opds-spec.org/image/thumbnail"] = [Link(urljoin(base_url, image["href"]), image.get("type", None))]
+                href = image.get("href")
+                if href:
+                    e.links["http://opds-spec.org/image/thumbnail"] = [Link(urljoin(base_url, href), image.get("type", None))]
                     break
             r.entries[e.id] = e
         if len(r.entries) > 0:
@@ -372,6 +393,7 @@ def from_json(json_str : str, base_url : str, page : int, current_url : str | No
                 md["title"],
                 escape(md.get("description", "")).replace("\n", "<br>\n")
             )
+            _set_series(e, md)
             if "author" in md:
                 for author in md["author"]:
                     e.authors.append(author["name"])
@@ -389,8 +411,9 @@ def from_json(json_str : str, base_url : str, page : int, current_url : str | No
                         e.links[rel] = []
                     e.links[rel] += [Link(urljoin(base_url, href), link.get("type", None))]
             for image in pub.get("images", []):
-                if "thumbnail" in image["href"]:
-                    e.links["http://opds-spec.org/image/thumbnail"] = [Link(urljoin(base_url, image["href"]), image.get("type", None))]
+                href = image.get("href")
+                if href:
+                    e.links["http://opds-spec.org/image/thumbnail"] = [Link(urljoin(base_url, href), image.get("type", None))]
                     break
             r.entries[e.id] = e
         reader.entries["Publications"] = r

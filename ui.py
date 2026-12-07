@@ -117,7 +117,7 @@ class UI:
 
 
     @staticmethod
-    def _render_nav_previous(links : dict[str, list[opds.Link]], page : int, browse_path : str) -> str:
+    def _render_nav_previous(links : dict[str, list[opds.Link]], page : int, browse_path : str, view : str) -> str:
         """Generates the Previous button to navigate to a previous page.
 
         Args:
@@ -129,12 +129,12 @@ class UI:
             Generated HTML string.
         """
         if "previous" in links:
-            return UI._tag("a", f'href=/{browse_path}?{urlencode({"url":links["previous"][0].url, "page":str(page-1)})}', "<   ")
+            return UI._tag("a", f'href=/{browse_path}?{urlencode({"url":links["previous"][0].url, "page":str(page-1), "view":view})}', "<   ")
         return "<   "
 
 
     @staticmethod
-    def _render_nav_next(links : dict[str, list[opds.Link]], page : int, browse_path : str) -> str:
+    def _render_nav_next(links : dict[str, list[opds.Link]], page : int, browse_path : str, view : str) -> str:
         """Generates the Next button to navigate to a next page.
 
         Args:
@@ -146,12 +146,12 @@ class UI:
             Generated HTML string.
         """
         if "next" in links:
-            return UI._tag("a", f'href=/{browse_path}?{urlencode({"url":links["next"][0].url, "page":str(page+1)})}', "   >")
+            return UI._tag("a", f'href=/{browse_path}?{urlencode({"url":links["next"][0].url, "page":str(page+1), "view":view})}', "   >")
         return "   >"
 
 
     @staticmethod
-    def _render_nav(links : dict[str, list[opds.Link]], page : int, browse_path : str) -> str:
+    def _render_nav(links : dict[str, list[opds.Link]], page : int, browse_path : str, view : str) -> str:
         """Generates Previous and Next navigation buttons. Grays them out when not available.
 
         Args:
@@ -163,12 +163,12 @@ class UI:
             Generated HTML string.
         """
         if "previous" in links or "next" in links:
-            return UI._render_nav_previous(links, page, browse_path) + " | " + str(page) + " | " + UI._render_nav_next(links, page, browse_path)
+            return UI._render_nav_previous(links, page, browse_path, view) + " | " + str(page) + " | " + UI._render_nav_next(links, page, browse_path, view)
         return ""
 
 
     @staticmethod
-    def _render_entries(entries : dict[str, opds.Entry], url : str, browse_path : str, view_path : str, search_path : str) -> str:
+    def _render_entries(entries : dict[str, opds.Entry], url : str, browse_path : str, view_path : str, search_path : str, view : str) -> str:
         """Generates a list of directory or file entries.
 
         Args:
@@ -181,6 +181,8 @@ class UI:
         Returns:
             Generated HTML string.
         """
+        if view == "grid":
+            return UI._render_grid_entries(entries, url, browse_path, view_path, search_path, view)
         out : str = ""
         for entry_id in entries:
             entry : opds.Entry | opds.Reader = entries[entry_id]
@@ -192,13 +194,50 @@ class UI:
                         UI._tag("a", f'href={view_path}?{urlencode({"entry":entry.id, "url":url})}', escape(entry.title))
                     )
                 else:
+                    subsection = entry.subsection_url()
+                    if subsection is None:
+                        out += UI._tag(
+                            "h2", "",
+                            UI._tag("a", f'href={view_path}?{urlencode({"entry":entry.id, "url":url})}', escape(entry.title))
+                        )
+                        continue
                     out += UI._tag(
                         "h2", "",
-                        UI._tag("a", f'href={browse_path}?{urlencode({"url":entry.subsection_url().url})}', escape(entry.title))
+                        UI._tag("a", f'href={browse_path}?{urlencode({"url":subsection.url, "view":view})}', escape(entry.title))
                     )
             elif isinstance(entry, opds.Reader):
-                out += UI._tag("h2", "", entry.title) + UI._render_search(entry.search, search_path) + UI._render_entries(entry.entries, url, browse_path, view_path, search_path)
+                out += UI._tag("h2", "", escape(entry.title)) + UI._render_search(entry.search, search_path, view) + UI._render_entries(entry.entries, url, browse_path, view_path, search_path, view)
         return out
+
+
+    @staticmethod
+    def _render_grid_entries(entries : dict[str, opds.Entry], url : str, browse_path : str, view_path : str, search_path : str, view : str) -> str:
+        """Generates a CSS-free, table-based cover grid."""
+        cells : list[str] = []
+        for entry in entries.values():
+            if isinstance(entry, opds.Reader):
+                cells.append(UI._tag("td", "colspan=4", UI._tag("h2", "", escape(entry.title)) + UI._render_search(entry.search, search_path, view) + UI._render_grid_entries(entry.entries, url, browse_path, view_path, search_path, view)))
+                continue
+            subsection = entry.subsection_url()
+            href = (f'/{view_path}?{urlencode({"entry":entry.id, "url":url})}' if entry.is_file() or subsection is None
+                    else f'/{browse_path}?{urlencode({"url":subsection.url, "view":view})}')
+            thumb = entry.thumbnail_urls()
+            image = ""
+            if thumb is not None and len(thumb) > 0 and thumb[0].url:
+                image = f'<img width="120" src="/thumbnail?{urlencode({"url":thumb[0].url})}" alt="{escape(entry.title)}"><br>'
+            metadata = escape(entry.title)
+            if entry.series:
+                metadata += UI._tag("br", "", escape(entry.series + (f" #{entry.series_number}" if entry.series_number else "")))
+            if entry.authors:
+                metadata += UI._tag("br", "", escape(", ".join(entry.authors)))
+            cells.append(UI._tag("td", "valign=top align=center", UI._tag("a", f'href="{href}"', image + metadata)))
+        rows : list[str] = []
+        for i in range(0, len(cells), 4):
+            row = cells[i:i + 4]
+            while len(row) < 4:
+                row.append(UI._tag("td", "", ""))
+            rows.append(UI._tag("tr", "", "".join(row)))
+        return UI._tag("table", "width=100%", "".join(rows))
 
 
     @staticmethod
@@ -328,6 +367,8 @@ class UI:
         Returns:
             Generated HTML string.
         """
+        if thumbnail_url is None or thumbnail_url == "":
+            return ""
         return f'<img align="left" width="200" src="/{thumbnail_path}?{urlencode({"url":thumbnail_url})}">'
 
 
@@ -380,7 +421,7 @@ class UI:
 
 
     @staticmethod
-    def _render_search(search : opds.Search, search_path : str) -> str:
+    def _render_search(search : opds.Search, search_path : str, view : str = "list") -> str:
         """Renders the search bar.
 
         Args:
@@ -396,13 +437,14 @@ class UI:
             "form", f'action="/{search_path}" method="post"',
             f'<input type="hidden" name="url" value="{search.template}">'
             f'<input type="hidden" name="template_type" value="{search.template_type}">'
+            f'<input type="hidden" name="view" value="{view}">'
             f'<input type="text" name="query" placeholder="{search.description}">'
             '<input type="submit" value="Search">'
         )
 
 
     @staticmethod
-    def browse(page_title : str, search : opds.Search, entries : dict[str, opds.Entry], links : dict[str, list[opds.Link]], url : str, page : int, browse_path : str, view_path : str, search_path : str) -> str:
+    def browse(page_title : str, search : opds.Search, entries : dict[str, opds.Entry], links : dict[str, list[opds.Link]], url : str, page : int, browse_path : str, view_path : str, search_path : str, view : str = "list") -> str:
         """Directory browser page.
         
         Args:
@@ -429,18 +471,16 @@ class UI:
                         UI._tag("h1", "", escape(page_title))
                     ) + UI._tag(
                         "td", "align=\"right\"",
-                        UI._tag("h1", "", UI._render_nav(links, page, browse_path))
+                         UI._tag("h1", "", UI._render_nav(links, page, browse_path, view))
                     )
                 )
             ) +
-            UI._render_search(search, search_path) +
-            UI._tag(
-                "ul", "",
-                UI._render_entries(entries, url, browse_path, view_path, search_path)
-            ) +
+            UI._render_search(search, search_path, view) +
+            UI._tag("p", "", UI._tag("a", f'href="/{browse_path}?{urlencode({"url":url, "page":str(page), "view":"grid" if view == "list" else "list"})}"', "Grid view" if view == "list" else "List view")) +
+            (UI._render_entries(entries, url, browse_path, view_path, search_path, view) if view == "grid" else UI._tag("ul", "", UI._render_entries(entries, url, browse_path, view_path, search_path, view))) +
             UI._tag(
                 "h1", "align=\"right\"",
-                UI._render_nav(links, page, browse_path)
+                UI._render_nav(links, page, browse_path, view)
             )
         )
 
