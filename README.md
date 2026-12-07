@@ -53,5 +53,4 @@ The page displaying individual titles for download also supports converting the 
 # Future
 
 - [ ] FIX: There may be multiple acquisition links with the same MIME type, but only the last will appear in the native download list.
-- [ ] FIX: KEBUB needs to download files as *.kepub.epub
 - [ ] FEAT: Implement proper production WSGI server

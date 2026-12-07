@@ -266,7 +266,7 @@ def from_xml(xml_str : str, base_url : str, page : int) -> Reader:
         href : str = link.attrib.get("href")
         if rel not in reader.links:
             reader.links[rel] = []
-        reader.links[rel] += [Link(urljoin(base_url, href), link.get("type", None))]
+        reader.links[rel] += [Link(urljoin(base_url, href), link.get("type", None), link.get("title"))]
     for entry in root.findall("atom:entry", NS):
         e : Entry = Entry(
             entry.find("atom:id", NS).text,
@@ -280,7 +280,7 @@ def from_xml(xml_str : str, base_url : str, page : int) -> Reader:
             href : str = link.attrib.get("href")
             if rel not in e.links:
                 e.links[rel] = []
-            e.links[rel] += [Link(urljoin(base_url, href), link.get("type", None))]
+            e.links[rel] += [Link(urljoin(base_url, href), link.get("type", None), link.get("title"))]
         for author in entry.findall("atom:author", NS):
             for name in author.findall("atom:name", NS):
                 e.authors += [ name.text ]

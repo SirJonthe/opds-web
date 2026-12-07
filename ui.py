@@ -14,10 +14,12 @@ class UI:
     class Extension:
         ext : str
         url : str | None
+        label : str
 
-        def __init__(self, ext : str, url : str | None):
+        def __init__(self, ext : str, url : str | None, label : str | None = None):
             self.ext = ext
             self.url = url
+            self.label = label or ext.upper()
 
     @staticmethod
     def _tag(tag : str, param : str, content : str) -> str:
@@ -365,12 +367,12 @@ class UI:
                 if i > 0:
                     out += UI._tag(
                         "option", f'value="{escape(value)}"',
-                        fmt.ext.upper()
+                        escape(fmt.label)
                     )
                 else:
                     out += UI._tag(
                         "option", f'value="{escape(value)}" selected',
-                        fmt.ext.upper()
+                        escape(fmt.label)
                     )
                 i += 1
         return out
@@ -387,13 +389,26 @@ class UI:
             Generated HTML string.
         """
         out : str = UI._tag("option", f'value="" selected', "No conversion")
+        seen : set[str] = set()
         for format in formats:
             if format.url is None:
+                if format.ext in seen:
+                    continue
+                seen.add(format.ext)
                 out += UI._tag(
                     "option", f'value="{format.ext}"',
-                    format.ext.upper()
+                    escape(format.label)
                 )
         return out
+
+
+    @staticmethod
+    def _render_source_format(formats : list[Extension]) -> str:
+        """Renders source choices, using static text when there is only one."""
+        if len(formats) == 1:
+            value = json.dumps({"url": formats[0].url, "ext": formats[0].ext.lower()})
+            return f'<input type="hidden" name="src" value="{escape(value)}">{escape(formats[0].label)}'
+        return UI._tag("select", 'name="src"', UI._render_native_format_options(formats))
 
 
     @staticmethod
@@ -411,13 +426,16 @@ class UI:
         download_urls : opds.Link = entry.download_urls()
         if download_urls is None:
             return ""
-        formats : dict[str, UI.Extension] = {}
+        source_formats : list[UI.Extension] = []
+        conversion_formats : list[UI.Extension] = []
         if format_picker:
-            formats["epub"]  = UI.Extension("epub",  None)
-            formats["mobi"]  = UI.Extension("mobi",  None)
-            formats["azw"]   = UI.Extension("azw",   None)
-            formats["azw3"]  = UI.Extension("azw3",  None)
-            formats["kepub"] = UI.Extension("kepub", None) # TODO: Kobo devices require .kepub files to be named FILE.kepub.epub
+            conversion_formats = [
+                UI.Extension("epub", None),
+                UI.Extension("mobi", None),
+                UI.Extension("azw", None),
+                UI.Extension("azw3", None),
+                UI.Extension("kepub", None)
+            ]
         for dl in download_urls:
             ext : str = ""
             if dl.mime == None:
@@ -425,20 +443,26 @@ class UI:
                 ext = os.path.splitext(path)[1].lstrip(".").lower()
             else:
                 ext = (mimetypes.guess_extension(dl.mime) or "").lstrip(".").lower()
-            formats[ext] = UI.Extension(ext, dl.url)
+            source_formats.append(UI.Extension(ext, dl.url))
+        counts : dict[str, int] = {}
+        for fmt in source_formats:
+            counts[fmt.ext] = counts.get(fmt.ext, 0) + 1
+        seen : dict[str, int] = {}
+        for fmt in source_formats:
+            seen[fmt.ext] = seen.get(fmt.ext, 0) + 1
+            if counts[fmt.ext] > 1:
+                fmt.label = f"{fmt.ext.upper()} ({seen[fmt.ext]})"
+        formats = source_formats + conversion_formats
         return UI._tag(
             "form", f'action="/{download_path}" method="post"',
             f'<input type="hidden" name="file" value="{UI._generate_download_filename(entry)}">' +
             (
-                UI._tag(
-                    "select", 'name="src"',
-                    UI._render_native_format_options(formats.values())
-                ) +
+                UI._render_source_format(source_formats) +
                 " " +
                 (
                     UI._tag(
                     "select", 'name="dst"',
-                    UI._render_conversion_format_options(formats.values())
+                    UI._render_conversion_format_options(formats)
                 ) if format_picker else "") +
                 ' <input type="submit" value="Download">'
             )
@@ -594,9 +618,10 @@ class UI:
             Generated HTML string.
         """
         thumb = entry.thumbnail_urls()
+        authors = UI._tag("p", "align=left", escape(", ".join(entry.authors))) if entry.authors else ""
         return UI._page(
-            UI._tag("h1", "", entry.title) +
-            ", ".join(entry.authors) +
+            UI._tag("h1", "", escape(entry.title)) +
+            authors +
             UI._render_download(entry, download_path, format_picker) +
             UI._render_thumbnail(thumbnail_path, thumb[0].url if thumb is not None else "") +
             entry.description

@@ -16,6 +16,14 @@ import opds
 server = app.App()
 
 
+def _download_extension(extension : str) -> str:
+    """Returns the filename extension a downloaded file should use."""
+    extension = extension.lower().lstrip(".")
+    if extension == "kepub":
+        return "kepub.epub"
+    return extension
+
+
 @server.client.route("/")
 def index():
     """The index page/server browser page.
@@ -77,6 +85,7 @@ def download():
         data = json.loads(request.args["src"])
         url : str = data["url"]
         ext : str = data["ext"]
+        download_ext = _download_extension(ext)
         credentials = server.get_credentials(url, ui.UI.login(url, request.url, "store_auth"))
         if isinstance(credentials, Response):
             return credentials
@@ -94,7 +103,7 @@ def download():
                     "Content-Type",
                     "application/octet-stream"
                 ),
-                "Content-Disposition": f'attachment, filename="{filename}.{ext}"'
+                "Content-Disposition": f'attachment, filename="{filename}.{download_ext}"'
             }
         )
     else:
@@ -108,6 +117,7 @@ def download():
             return redirect(f"/download?{urlencode({"src" : request.form["src"], "file" : filename})}")
         else:
             output_format = output_format.lower()
+        download_ext = _download_extension(output_format)
 
         credentials = server.get_credentials(
             url,
@@ -175,7 +185,7 @@ def download():
         return send_file(
             output_path,
             as_attachment=True,
-            download_name=f"{filename}.{output_format}"
+            download_name=f"{filename}.{download_ext}"
         )
 
 
